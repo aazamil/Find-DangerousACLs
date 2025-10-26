@@ -37,8 +37,7 @@ This tool automates the discovery of these issues by:
 - Providing risk-based prioritization
 - Supporting both PowerView and native .NET methods
 
-<img width="980" height="338" alt="image" src="https://github.com/user-attachments/assets/6ce86a6d-dca7-4991-a266-58dbc9837f8f" />
-
+<img width="2442" height="1340" alt="Find-DangerousACLs" src="https://github.com/user-attachments/assets/4eb792f1-04bc-4dc6-bba5-41c2a3dfb1fa" />
 
 ---
 
@@ -184,7 +183,7 @@ Shows ALL permissions including expected ones like SYSTEM and Administrators.
 
 ### Terminal Output
 
-<img width="980" height="338" alt="image" src="https://github.com/user-attachments/assets/6ce86a6d-dca7-4991-a266-58dbc9837f8f" />
+<img width="2442" height="1340" alt="Find-DangerousACLs" src="https://github.com/user-attachments/assets/4eb792f1-04bc-4dc6-bba5-41c2a3dfb1fa" />
 
 
 The script provides:

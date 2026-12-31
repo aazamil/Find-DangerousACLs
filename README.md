@@ -1,356 +1,229 @@
 # Find-DangerousACLs
 
 [![PowerShell](https://img.shields.io/badge/PowerShell-5.1%2B-blue.svg)](https://github.com/PowerShell/PowerShell)
+[![Version](https://img.shields.io/badge/version-2.0.0-orange.svg)](#development-status)
 [![License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-Windows-lightgrey.svg)](https://www.microsoft.com/windows)
 
-> A PowerShell tool for auditing Active Directory group permissions to identify privilege escalation paths and ACL misconfigurations.
+> A single-file Windows PowerShell tool that, from a plain domain-user foothold, reports every Active Directory privilege-escalation edge you hold, the shortest path those edges open to Domain Admins, and the command to use each one. It talks LDAP to one domain controller and nothing else.
 
-##  Table of Contents
+**Status of v2.0.0:** a complete rewrite. It has **not yet been tested against a live directory**. If it errors or reports something wrong, please open an issue with the error text (no credentials or hostnames).
 
-- [Overview](#overview)
-- [Features](#features)
-- [Requirements](#requirements)
-- [Installation](#installation)
-- [Usage](#usage)
-- [Examples](#examples)
-- [Output](#output)
-- [Detection & OPSEC](#detection--opsec)
-- [Remediation](#remediation)
-- [Contributing](#contributing)
-- [License](#license)
-- [Disclaimer](#disclaimer)
+## Table of contents
 
----
+- [The question it answers](#the-question-it-answers)
+- [Quick start](#quick-start)
+- [Modes](#modes)
+- [Parameters](#parameters)
+- [What a run reports](#what-a-run-reports)
+- [Edges it detects](#edges-it-detects)
+- [What it does on the wire, on the host and on the DC](#what-it-does-on-the-wire-on-the-host-and-on-the-dc)
+- [v1 flags](#v1-flags)
+- [Limits](#limits)
+- [Development status](#development-status)
+- [References and acknowledgments](#references-and-acknowledgments)
+- [License and disclaimer](#license-and-disclaimer)
 
-##  Overview
+## The question it answers
 
-**Find-DangerousACLs** is a security auditing tool that identifies potentially dangerous Access Control List (ACL) permissions on Active Directory groups. It helps security professionals and system administrators discover privilege escalation paths by detecting accounts with excessive permissions on critical groups like Domain Admins, Enterprise Admins, and Schema Admins.
+You have just landed as a plain domain user. Before reaching for SharpHound (SMB, RPC, well-known process signatures), you want to know: **what can I escalate through from here?**
 
-### Why This Tool?
+The tool answers that directly. Starting from the foothold (you, by default) it:
 
-During security assessments, it's common to find that Exchange-related groups, service accounts, or other unexpected principals have excessive permissions on high-privilege AD groups. These misconfigurations can allow attackers to escalate privileges and compromise entire domains.
+1. expands your group SIDs, including nested groups and SID history;
+2. reads the security descriptor of every user, computer, group, gMSA, OU, GPO and container in the domain, in one paged LDAP search;
+3. decodes each access-control entry down to the attribute or extended right it really covers;
+4. lists every escalation edge your SIDs hold, walks those edges to Domain Admins and other goals, and prints the command for each one.
 
-This tool automates the discovery of these issues by:
-- Filtering out expected/normal permissions
-- Highlighting the most dangerous permissions per account
-- Providing risk-based prioritization
-- Supporting both PowerView and native .NET methods
+It is accurate where a name-only reading is not. `WriteProperty` on the `member` attribute of a group is "can add myself to the group"; `WriteProperty` on an unrelated attribute is not reported as one. ACEs that exist by default are not promoted to findings, and they are never deleted either: `-ShowAll` prints everything that was recorded.
 
-<img width="2442" height="1340" alt="Find-DangerousACLs" src="https://github.com/user-attachments/assets/4eb792f1-04bc-4dc6-bba5-41c2a3dfb1fa" />
+## Quick start
 
----
+On a domain-joined host, as the user you landed with:
 
-##  Features
-
-- **Privilege Escalation Detection** - Identifies accounts with dangerous permissions (GenericAll, WriteDACL, WriteProperty, etc.)
-- **Risk-Based Scoring** - Prioritizes findings by severity (CRITICAL/HIGH/MEDIUM/LOW)
-- **Smart Filtering** - Excludes expected high-privilege accounts (SYSTEM, Administrators, etc.)
-- **Flexible Targeting** - Audit any AD group, not just Domain Admins
-- **Multiple Query Methods** - Supports PowerView or native .NET (stealth mode)
-- **CSV Export** - Export results for reporting and compliance
-- **OPSEC Features** - Stealth mode with delays and native methods to reduce detection
----
-
-##  Requirements
-
-### Minimum Requirements
-- **PowerShell**: Version 5.1 or higher
-- **Permissions**: Domain user account (read access to AD)
-- **Network**: Access to Domain Controller (LDAP ports 389/636)
-
-### Dependencies
-
-**Option 1: PowerView (Recommended)**
-- [PowerView](https://github.com/PowerShellMafia/PowerSploit/blob/master/Recon/PowerView.ps1) from PowerSploit
-- Provides enhanced features and GUID resolution
-
-**Option 2: Native .NET (Stealth Mode)**
-- No external dependencies
-- Uses built-in .NET DirectoryServices
-- More OPSEC-safe but fewer features
-
----
-
-##  Installation
-
-### Clone Repository
 ```powershell
-# Clone the repository
-git clone https://github.com/aazamil/Find-DangerousACLs.git
-cd Find-DangerousACLs
-
-# Import PowerView (if using standard mode)
-Import-Module .\PowerView.ps1
-
-# Run the script
-.\Find-DangerousACLs.ps1
+. .\Find-DangerousACLs.ps1
+Find-DangerousACLs
 ```
 
-### Direct Download
-```powershell
-# Download the script
-Invoke-WebRequest -Uri "https://raw.githubusercontent.com/aazamil/Find-DangerousACLs/main/Find-DangerousACLs.ps1" -OutFile "Find-DangerousACLs.ps1"
+In memory, without touching disk:
 
-# Run it
-.\Find-DangerousACLs.ps1
-```
-
-### In-Memory Execution
 ```powershell
 IEX (New-Object Net.WebClient).DownloadString('https://raw.githubusercontent.com/aazamil/Find-DangerousACLs/main/Find-DangerousACLs.ps1')
-Find-DangerousACLs -TargetGroup "Domain Admins"
+Find-DangerousACLs -As 'CORP\jsmith' -Toolkit Impacket -OutFile .\jsmith.json
 ```
 
----
+From a host that is not domain-joined:
 
-##  Usage
-
-### Basic Syntax
 ```powershell
-.\Find-DangerousACLs.ps1 [-TargetGroup <String>] [-UseNativeMethods] [-Delay <Int>] [-Obfuscate] [-ExportCsv <String>]
+Find-DangerousACLs -Server dc01.corp.local -Domain corp.local -Credential (Get-Credential) -As jsmith
 ```
 
-### Parameters
+Run as a file, or ask for the catalog without touching LDAP:
 
-| Parameter | Type | Default | Description |
-|-----------|------|---------|-------------|
-| `-TargetGroup` | String | "Domain Admins" | The AD group to audit |
-| `-UseNativeMethods` | Switch | False | Use .NET instead of PowerView (stealth mode) |
-| `-Delay` | Int | 500 | Delay in milliseconds between operations (OPSEC) |
-| `-Obfuscate` | Switch | False | Enable obfuscation and logging evasion |
-| `-ExportCsv` | String | None | Path to export results as CSV |
-| `-ExcludeExpectedAccounts` | Bool | True | Filter out SYSTEM, Administrators, etc. |
-
-### Get Help
 ```powershell
-Get-Help .\Find-DangerousACLs.ps1 -Full
+powershell -NoProfile -ExecutionPolicy Bypass -File .\Find-DangerousACLs.ps1 -ListEdges
 ```
 
----
+Requirements: Windows PowerShell 5.1 and line of sight to a domain controller on 389 or 636. No modules, no downloads, no compilation.
 
-##  Examples
+## Modes
 
-### Basic Audit (Domain Admins)
+| Mode | How | Question |
+|---|---|---|
+| **Outbound** (default) | `Find-DangerousACLs [-As <user>]` | What can the foothold escalate through? |
+| **Inbound** | `Find-DangerousACLs -Targets 'Domain Admins'` | Who can do what to these objects? |
+| **Catalog** | `Find-DangerousACLs -ListEdges` | Which edges does the tool detect? No LDAP |
+
+## Parameters
+
+| Parameter | Default | Meaning |
+|---|---|---|
+| `-As` | current identity | The foothold: `DOM\name`, `user@domain`, a bare sAMAccountName, a SID or a DN. Outbound only |
+| `-Targets` | required in Inbound | Objects to analyse. Same identity forms. Alias: `-TargetGroup` |
+| `-Goals` | built-in set | Overrides the path-search goals. Default: Domain Admins, Enterprise Admins, Administrator, krbtgt, the domain object, every domain controller |
+| `-SearchBase` | domain naming context | DN of the subtree to scan |
+| `-Server` | see below | Domain controller to query. Falls back to `$env:LOGONSERVER`, then to the domain locator |
+| `-Domain` | the computer's domain | DNS name of the domain |
+| `-Credential` | current logon | LDAP bind credentials |
+| `-Ldaps` | off | Connect on 636 |
+| `-SkipCertificateCheck` | off | Accept any LDAPS certificate. Only with `-Ldaps` |
+| `-NoSeal` | off | Do not request LDAP signing and sealing |
+| `-NoPaths` | off | Skip the path search. Outbound only |
+| `-MaxDepth` | 10 | Maximum hops per path. Outbound only |
+| `-Delay` | 0 | Milliseconds to pause between paged search requests |
+| `-Toolkit` | `Native` | Which abuse commands to print: `Native`, `PowerView`, `Impacket`, `All` |
+| `-ShowAll` | off | Also print the ACEs that carry no escalation edge |
+| `-OutFile` | none | Export by extension: `.json`, `.csv` or `.md` |
+| `-NoColor` | off | Plain output (automatic when output is redirected) |
+| `-ListEdges` | off | Print the edge catalog and exit |
+
+Exit code 0 on success (including when nothing is found), 1 on an error.
+
+## What a run reports
+
+The layout below shows the sections and columns with field names, not real findings. Genuine sample output will be added after the first run against a directory.
+
+```
+Find-DangerousACLs v2.0.0
+Mode      : Outbound
+Domain    : <domain DNS name> (<domain DN>)
+Server    : <domain controller> over LDAP 389, signed and sealed
+Foothold  : <NETBIOS>\<user> (<SID>), holding <n> SIDs
+Scope     : <n> objects in <n> page(s) under <search base>, <seconds> s
+Quota     : ms-DS-MachineAccountQuota is <n>
+Goals     : <goal>, <goal>, ...
+
+== Direct escalation edges (<n>) ==
+Severity   Edge                   Trustee                   Target                                         Inh  Notes
+Critical   AddMember              <NETBIOS>\<group or user>  <NETBIOS>\<group> (group)                      no   write on 'member'
+
+== Paths (<n>) ==
+[1] <goal>  (<n> hop(s))
+    1. <holder> (as <account>) --<edge>--> <target>
+
+== Abuse (<toolkit>) ==
+[1] <edge> on <target>
+    <command>
+
+== Summary ==
+Critical <n>   High <n>   Medium <n>   Low <n>   |   Paths: <n>   |   Deny ACEs skipped: <n>
+```
+
+1. **Header.** Domain, DC and transport, the foothold and how many SIDs it holds, the scope, `ms-DS-MachineAccountQuota`, and the goals.
+2. **Direct escalation edges.** Severity, edge, trustee, target, whether the ACE is inherited, and what it means. Sorted by severity.
+3. **Paths.** One shortest path per reached goal, hop by hop. A hop names the account that acts and, in brackets, the group through which the edge is held.
+4. **Abuse.** The commands for every reported edge, in the toolkit you chose. `{}` placeholders are filled in; `<Token>` placeholders are yours to supply.
+5. **Summary.** Counts per severity, paths found, Deny ACEs skipped.
+
+`-ShowAll` adds a table of the **Other ACEs**: every ACE the tool read that produces no escalation edge, with the decoded rights and the attribute or extended-right name.
+
+Exports: `.json` is the full result, `.csv` is one row per edge (its first five columns are `Account, RiskLevel, Permissions, Impact, TargetGroup`, as in v1), `.md` is the report as Markdown.
+
+## Edges it detects
+
+| Edge | On | Meaning | Base severity |
+|---|---|---|---|
+| GenericAll | anything | Full control | High |
+| WriteDacl | anything | Can rewrite the object's permissions | High |
+| WriteOwner | anything | Can take ownership | Medium |
+| Owns | anything | Is the owner; an owner can always rewrite permissions | Medium |
+| GenericWrite | user, computer, group, gMSA | Can write any attribute | Medium |
+| AddMember | group | Can add or remove members | High |
+| ForceChangePassword | user | Can reset the password | High |
+| WriteSPN | user | Can set an SPN: targeted Kerberoasting | Low |
+| AddKeyCredential | user, computer | Shadow credentials | High |
+| AddAllowedToAct | computer | Resource-based constrained delegation | High |
+| DCSync | domain | Can replicate directory changes | Critical |
+| DS-Replication-Get-Changes (or `-All`) | domain | Half of DCSync | High |
+| ReadLAPSPassword | computer | Can read the LAPS password (legacy and Windows LAPS) | Medium |
+| ReadGMSAPassword | gMSA | Can read the managed password | High |
+| WriteGPLink | OU, domain | Can link a GPO | High |
+| WriteGPCFileSysPath | GPO | Can repoint the GPO folder | High |
+
+Rules the decoding follows:
+
+- Only Allow ACEs are evaluated. Deny ACEs are counted and skipped.
+- An inherit-only ACE on an OU is a rule for the OU's children; it is not a right on the OU.
+- A `SELF` trustee becomes the object's own SID. A right an object holds on itself is kept as an Other ACE, not reported as an edge.
+- `GenericAll` absorbs the trustee's other edges on the same target, except `DCSync`.
+- **Severity:** one level higher on a Protected target (the domain object, a domain controller, `adminCount = 1`, or a well-known privileged RID).
+
+Paths are walked breadth-first. Controlling a group gives its SID and its groups. Controlling a user, computer or gMSA gives that principal, its groups and its SID history. Edges that only lead to credentials (`WriteSPN`, LAPS, gMSA password, RBCD) and edges on OUs, GPOs and containers are reported but not walked.
+
+## What it does on the wire, on the host and on the DC
+
+These are design facts, not measurements.
+
+- **Network:** one LDAP or LDAPS connection to one DC, Negotiate authentication, signing and sealing on by default, paged searches. No SMB, RPC, HTTP, global catalog, port scans or SYSVOL access.
+- **Host:** loads only framework assemblies that ship with Windows (`System.DirectoryServices.Protocols`). No module imports, no compilation, no disk or registry writes unless `-OutFile` is given.
+- **What it does not hide:** it is a `.ps1`, so AMSI and script-block logging see it like any other script, and `wldap32.dll` is loaded into the host process as by any AD query. The DC logs the bind. The tool ships no evasion features.
+
+## v1 flags
+
+| Flag | In v2 |
+|---|---|
+| `-TargetGroup "Domain Admins"` | Alias of `-Targets`. Same call, same question |
+| `-ExportCsv <path>` | Same as `-OutFile <path>` |
+| `-Delay <ms>` | Kept. Pauses between paged search requests |
+| `-UseNativeMethods` | Accepted and ignored: everything is native now |
+| `-ExcludeExpectedAccounts` | Accepted and ignored: edge rules replaced the account filter, and nothing real is ever dropped |
+| `-Obfuscate` | Accepted and ignored: v2 has no obfuscation or logging-evasion features |
+
+One behaviour changed on purpose: with no arguments, v1 audited Domain Admins and v2 runs the outbound audit. Use `-Targets 'Domain Admins'` for the v1 behaviour.
+
+## Limits
+
+- **One domain per run.** Principals from other domains appear as foreign SIDs and are never followed.
+- **Not modelled in v2:** certificate-services (ADCS) edges, delegated MSAs, which GPO applies to which host, Kerberos delegation, SID-history exploitation.
+- **Read only.** The tool never writes to Active Directory.
+- **Large domains.** The whole domain is read in Outbound mode. Scope with `-SearchBase`, or use Inbound mode for a few objects.
+- **Inbound mode lists every trustee**, including the expected ones such as Domain Admins, SYSTEM and the object's owner.
+- **Abuse commands are documentation.** They are printed from templates; only you decide what to run, and only in an environment you are authorised to test.
+
+To remove an edge you confirmed, take the ACE away with the tool of your choice, for example PowerView:
+
 ```powershell
-.\Find-DangerousACLs.ps1
-```
-Audits the Domain Admins group using default settings.
-
-### Audit Specific Group
-```powershell
-.\Find-DangerousACLs.ps1 -TargetGroup "Enterprise Admins"
-```
-Audits the Enterprise Admins group.
-
-### Stealth Mode
-```powershell
-.\Find-DangerousACLs.ps1 -TargetGroup "Schema Admins" -UseNativeMethods -Delay 1000
-```
-Uses native .NET methods with 1-second delays between queries for OPSEC.
-
-### Export Results
-```powershell
-.\Find-DangerousACLs.ps1 -TargetGroup "Domain Admins" -ExportCsv ".\DA_ACL_Report.csv"
-```
-Audits Domain Admins and exports results to CSV.
-
-### Full Stealth 
-```powershell
-.\Find-DangerousACLs.ps1 -UseNativeMethods -Obfuscate -Delay 2000
-```
-Maximum stealth with obfuscation, native methods, and 2-second delays.
-
-### Audit Multiple Groups
-```powershell
-$groups = @("Domain Admins", "Enterprise Admins", "Schema Admins", "Backup Operators")
-foreach ($group in $groups) {
-    Write-Host "`n=== Auditing: $group ===`n" -ForegroundColor Cyan
-    .\Find-DangerousACLs.ps1 -TargetGroup $group -ExportCsv ".\$($group.Replace(' ','_'))_ACL.csv"
-}
-```
-Batch audit multiple privileged groups.
-
-### Example 7: Include All Accounts (No Filtering)
-```powershell
-.\Find-DangerousACLs.ps1 -ExcludeExpectedAccounts:$false
-```
-Shows ALL permissions including expected ones like SYSTEM and Administrators.
-
----
-
-##  Output
-
-### Terminal Output
-
-<img width="2442" height="1340" alt="Find-DangerousACLs" src="https://github.com/user-attachments/assets/4eb792f1-04bc-4dc6-bba5-41c2a3dfb1fa" />
-
-
-The script provides:
-- **Account Name**: Who has the permission
-- **Risk Level**: CRITICAL  / HIGH  / MEDIUM  / LOW
-- **Permissions**: Specific AD rights detected
-- **Impact**: What the account can do
-
-### Risk Summary
-```
---- RISK SUMMARY ---
- CRITICAL: 2
- HIGH:     4
- MEDIUM:   2
+Remove-DomainObjectAcl -TargetIdentity 'Domain Admins' -PrincipalIdentity 'svc_backup' -Rights All
 ```
 
-### CSV Export
-When using `-ExportCsv`, the script generates a CSV file with columns:
-- Account
-- RiskLevel
-- Permissions
-- Impact
-- TargetGroup
+## Development status
 
----
+- v2.0.0 is one file, `Find-DangerousACLs.ps1`, with no build step.
+- It targets Windows PowerShell 5.1. It has not yet been tested against a live directory; reports from real environments are welcome.
+- Once the first runs are in: real sample output in this README, and a detection section measured rather than assumed.
 
-##  Detection & OPSEC
+Contributions are welcome. Keep the tool a single file with no dependencies, and update this README with any change in behaviour.
 
-### Event IDs Triggered
+## References and acknowledgments
 
-| Event ID | Description | Mitigation |
-|----------|-------------|------------|
-| **4104** | PowerShell Script Block Logging | Use `-UseNativeMethods` flag |
-| **4662** | Operation performed on AD object | Only if SACL auditing enabled on target |
-| **Network** | LDAP queries to DC (389/636) | Use `-Delay` to slow queries |
+- **PowerView** by Will Schroeder (@harmj0y) and the PowerSploit contributors.
+- **BloodHound** by the BloodHound team. The edge names and the path model follow its vocabulary.
+- **Sean Metcalf** (@PyroTek3) of ADsecurity.org, for the work on Active Directory ACL attacks.
+- **SpecterOps**, "An ACE Up The Sleeve", for the research on DACL backdoors.
 
-### Stealth Comparison
+## License and disclaimer
 
-| Method | Detection Risk | Speed | Features |
-|--------|---------------|-------|----------|
-| PowerView | 🔴 High | Fast | Full features |
-| Native .NET | 🟡 Medium | Fast | Basic features |
-| Native + Delays | 🟢 Low | Slow | Basic features |
-| Offline (ADExplorer) | 🟢 Very Low | N/A | Full features |
+MIT. See [LICENSE](LICENSE).
 
-### OPSEC Best Practices
-
-1. **Use Native Methods**: Add `-UseNativeMethods` flag
-2. **Add Delays**: Use `-Delay 2000` for 2-second pauses
-3. **Run from DC**: Queries from DC to DC are normal
-4. **Business Hours**: Run during normal admin activity times
-5. **Service Account**: Use legitimate service account credentials
-6. **Limit Scope**: Audit specific groups, not entire domain
-
----
-
-##  Remediation
-
-### Critical Findings (GenericAll, WriteDACL)
-
-**Exchange Trusted Subsystem / Organization Management:**
-```powershell
-# Remove dangerous permissions
-Remove-ADPermission "Domain Admins" -User "Exchange Trusted Subsystem" -ExtendedRights GenericAll -Confirm:$false
-Remove-ADPermission "Domain Admins" -User "Organization Management" -ExtendedRights GenericAll -Confirm:$false
-```
-
-**Azure AD Connect Account (MSOL):**
-```powershell
-# Remove WriteProperty permission
-Remove-ADPermission "Domain Admins" -User "MSQL" -ExtendedRights WriteProperty -Confirm:$false
-```
-
-### General Hardening
-
-1. **Enable AdminSDHolder Protection**
-   ```powershell
-   # Verify AdminSDHolder is protecting Domain Admins
-   $group = Get-ADGroup "Domain Admins" -Properties adminCount
-   if ($group.adminCount -ne 1) {
-       Write-Warning "AdminSDHolder not protecting Domain Admins!"
-   }
-   ```
-
-2. **Implement Least Privilege**
-   - Remove unnecessary permissions
-   - Use Read-Only permissions where possible
-   - Separate Exchange admin from AD admin roles
-
-3. **Monitor Changes**
-   ```powershell
-   # Enable auditing on Domain Admins group
-   Set-Acl "CN=Domain Admins,CN=Users,DC=domain,DC=local" -AuditRuleArguments @{
-       IdentityReference = "Everyone"
-       ActiveDirectoryRights = "GenericAll"
-       AuditFlags = "Success"
-   }
-   ```
-
-4. **Regular Audits**
-   - Run this script monthly
-   - Review new permissions immediately
-   - Document all changes to critical groups
-
----
-
-##  Contributing
-
-Contributions are welcome! Please feel free to submit pull requests or open issues.
-
-
-
----
-
-##  License
-
-This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.
-
----
-
-##  Disclaimer
-
-**FOR EDUCATIONAL AND AUTHORIZED SECURITY TESTING ONLY**
-
-This tool is provided for security research, penetration testing, and authorized security assessments only. Users are responsible for ensuring they have proper authorization before running this tool against any Active Directory environment.
-
--  Only use on systems you own or have explicit written permission to test
--  Unauthorized access to computer systems is illegal
--  The authors assume no liability for misuse or damage caused by this tool
-
-By using this tool, you agree to use it responsibly and in accordance with all applicable laws and regulations.
-
----
-
-##  References & Resources
-
-### Learning Resources
-- [Active Directory ACL Attacks](https://adsecurity.org/?p=3658) - Sean Metcalf
-- [An ACE Up The Sleeve](https://posts.specterops.io/an-ace-up-the-sleeve-designing-active-directory-dacl-backdoors-1b6b9f68a5c3) - SpecterOps
-- [BloodHound Documentation](https://bloodhound.readthedocs.io/) - Understanding AD Relationships
-
-### Related Tools
-- [PowerView](https://github.com/PowerShellMafia/PowerSploit) - Active Directory enumeration
-- [BloodHound](https://github.com/BloodHoundAD/BloodHound) - AD relationship graphing
-- [ADExplorer](https://docs.microsoft.com/en-us/sysinternals/downloads/adexplorer) - Offline AD analysis
-- [PingCastle](https://www.pingcastle.com/) - AD security assessment
-
----
-
-##  Acknowledgments
-
-- **Will Schroeder** (@harmj0y) - PowerView creator
-- **Sean Metcalf** (@PyroTek3) - Active Directory security research
-- **SpecterOps Team** - ACL abuse research and techniques
-- **BloodHound Team** - Graph theory approach to AD security
-
----
-
-##  Contact
-
-- **Issues**: [GitHub Issues](https://github.com/aazamil/Find-DangerousACLs/issues)
----
-
-<div align="center">
-
-**Star  this repository if you find it useful!**
-
-Made with ❤️ for the InfoSec community
-
-</div>
+**For authorised security testing only.** Use it only on systems you own or have written permission to test. The authors assume no liability for misuse.
